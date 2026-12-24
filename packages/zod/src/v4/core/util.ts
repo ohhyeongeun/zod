@@ -328,10 +328,47 @@ export function nullish(input: any): boolean {
   return input === null || input === undefined;
 }
 
-export function cleanRegex(source: string): string {
+function stripAnchors(source: string): string {
   const start = source.startsWith("^") ? 1 : 0;
   const end = source.endsWith("$") ? source.length - 1 : source.length;
   return source.slice(start, end);
+}
+
+export function cleanRegex(source: string): string {
+  let depth = 0;
+  let inClass = false;
+  let branches: string[] | undefined;
+  let last = 0;
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (inClass) {
+      if (ch === "]") inClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inClass = true;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      if (depth > 0) depth--;
+    } else if (ch === "|" && depth === 0) {
+      if (!branches) branches = [];
+      branches.push(stripAnchors(source.slice(last, i)));
+      last = i + 1;
+    }
+  }
+
+  if (branches) {
+    branches.push(stripAnchors(source.slice(last)));
+    return `(?:${branches.join("|")})`;
+  }
+
+  return stripAnchors(source);
 }
 
 export function floatSafeRemainder(val: number, step: number): number {

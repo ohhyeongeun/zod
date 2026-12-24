@@ -577,7 +577,7 @@ test("regexes", () => {
     `"^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$"`
   );
   expect(mac._zod.pattern.source).toMatchInlineSnapshot(
-    `"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$|^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$"`
+    `"^(?:(?:[0-9A-F]{2}:){5}[0-9A-F]{2}|(?:[0-9a-f]{2}:){5}[0-9a-f]{2})$"`
   );
   expect(ulid._zod.pattern.source).toMatchInlineSnapshot(`"^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$"`);
   expect(uuid._zod.pattern.source).toMatchInlineSnapshot(
@@ -871,4 +871,69 @@ test("an empty part does not hide a lone trailing backslash from the catch-all r
       expect([s, schema.safeParse(s).success]).toEqual([s, schema._zod.pattern.test(s)]);
     }
   }
+});
+
+test("parts with top-level alternation are grouped", () => {
+  const bracketedMac = z.templateLiteral(["<", z.mac(), ">"]);
+  expect(bracketedMac.safeParse("<00:1A:2B:3C:4D:5E>").success).toBe(true);
+  expect(bracketedMac.safeParse("<00:1a:2b:3c:4d:5e>").success).toBe(true);
+  expect(bracketedMac.safeParse("00:1a:2b:3c:4d:5e>").success).toBe(false);
+  expect(bracketedMac.safeParse("<00:1A:2B:3C:4D:5E").success).toBe(false);
+  expect(bracketedMac.safeParse("<00:1A:2b:3C:4D:5E>").success).toBe(false);
+
+  const ab = z.templateLiteral(["x-", z.stringFormat("a-or-b", /a|b/), "-y"]);
+  expect(ab._zod.pattern.source).toBe("^x-(?:a|b)-y$");
+  expect(z.toJSONSchema(ab).pattern).toBe("^x-(?:a|b)-y$");
+  expect(ab.safeParse("x-a-y").success).toBe(true);
+  expect(ab.safeParse("x-b-y").success).toBe(true);
+  expect(ab.safeParse("x-a").success).toBe(false);
+  expect(ab.safeParse("b-y").success).toBe(false);
+
+  const singleAb = z.templateLiteral([z.stringFormat("a-or-b", /a|b/)]);
+  expect(singleAb._zod.pattern.source).toBe("^(?:a|b)$");
+  expect(singleAb.safeParse("a").success).toBe(true);
+  expect(singleAb.safeParse("b").success).toBe(true);
+  expect(singleAb.safeParse("a!").success).toBe(false);
+  expect(singleAb.safeParse("!b").success).toBe(false);
+
+  const anchoredAlt = z.templateLiteral(["x-", z.stringFormat("anchored", /^foo$|^bar$/), "-y"]);
+  expect(anchoredAlt._zod.pattern.source).toBe("^x-(?:foo|bar)-y$");
+  expect(anchoredAlt.safeParse("x-foo-y").success).toBe(true);
+  expect(anchoredAlt.safeParse("x-bar-y").success).toBe(true);
+  expect(anchoredAlt.safeParse("x-foo").success).toBe(false);
+  expect(anchoredAlt.safeParse("bar-y").success).toBe(false);
+
+  const bracketedBase64 = z.templateLiteral(["<", z.base64(), ">"]);
+  expect(bracketedBase64.safeParse("<>").success).toBe(true);
+  expect(bracketedBase64.safeParse("<SGVsbG8=>").success).toBe(true);
+  expect(bracketedBase64.safeParse("<").success).toBe(false);
+  expect(bracketedBase64.safeParse("SGVsbG8=>").success).toBe(false);
+
+  const optionalMac = z.templateLiteral(["<", z.mac().optional(), ">"]);
+  expect(optionalMac.safeParse("<>").success).toBe(true);
+  expect(optionalMac.safeParse("<00:1A:2B:3C:4D:5E>").success).toBe(true);
+  expect(optionalMac.safeParse("<00:1a:2b:3c:4d:5e>").success).toBe(true);
+  expect(optionalMac.safeParse("00:1a:2b:3c:4d:5e>").success).toBe(false);
+
+  const unionMac = z.templateLiteral(["<", z.union([z.mac(), z.ipv4()]), ">"]);
+  expect(unionMac.safeParse("<00:1A:2B:3C:4D:5E>").success).toBe(true);
+  expect(unionMac.safeParse("<127.0.0.1>").success).toBe(true);
+  expect(unionMac.safeParse("00:1a:2b:3c:4d:5e>").success).toBe(false);
+
+  // escaped pipes and pipes inside character classes are not top-level alternations
+  const escapedPipe = z.templateLiteral(["x-", z.stringFormat("pipe", /a\|b/), "-y"]);
+  expect(escapedPipe._zod.pattern.source).toBe("^x-a\\|b-y$");
+  expect(escapedPipe.safeParse("x-a|b-y").success).toBe(true);
+  expect(escapedPipe.safeParse("x-a-y").success).toBe(false);
+
+  const charClassPipe = z.templateLiteral(["x-", z.stringFormat("cls", /[a|b]+/), "-y"]);
+  expect(charClassPipe._zod.pattern.source).toBe("^x-[a|b]+-y$");
+  expect(charClassPipe.safeParse("x-a|b-y").success).toBe(true);
+  expect(charClassPipe.safeParse("x-a-y").success).toBe(true);
+
+  const escapedBracketInClass = z.templateLiteral(["x-", z.stringFormat("cls-alt", /[a\]|]|b/), "-y"]);
+  expect(escapedBracketInClass._zod.pattern.source).toBe("^x-(?:[a\\]|]|b)-y$");
+  expect(escapedBracketInClass.safeParse("x-]-y").success).toBe(true);
+  expect(escapedBracketInClass.safeParse("x-b-y").success).toBe(true);
+  expect(escapedBracketInClass.safeParse("x-]").success).toBe(false);
 });
